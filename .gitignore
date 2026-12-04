@@ -1,0 +1,11 @@
+﻿__pycache__/
+*.pyc
+*.media
+*.mp4
+*.mov
+*.h264
+*.pcm
+*.wav
+records.csv
+manifest.json
+windows-test-*/
