@@ -9,3 +9,7 @@
 records.csv
 manifest.json
 windows-test-*/
+
+*.m4a
+*-windows-test-output/
+*-decoded-audio-check/

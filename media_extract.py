@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Offline extractor for the observed 24-byte Smart Life camera record layout.
-Original implementation. Python 3.9+ standard library only. No external programs.
+Original implementation. Python 3.9+ standard library only.
+Windows AAC playback copies use the built-in Windows PowerShell media API.
+No third-party programs or network access are required.
 Outputs are newly created; source is opened only in binary read mode.
 """
 import argparse
 import csv
 import hashlib
 import json
+import os
 import struct
 import sys
 import wave
@@ -250,7 +253,7 @@ def wall_iso(ms):
 def write_json(path,object_):
     with path.open('x',encoding='utf-8') as f: json.dump(object_,f,indent=2); f.write('\n')
 
-def extract(source,root,elementary_only=False):
+def extract(source,root,elementary_only=False,pcm_only=False):
     with source.open('rb') as f: data=f.read(MAX_FILE+1)
     check(len(data)<=MAX_FILE,'source exceeds 256 MiB safety limit')
     digest=hashlib.sha256(data).hexdigest(); records=parse(data)
@@ -306,9 +309,19 @@ def extract(source,root,elementary_only=False):
         meta['terminal_frame_hold_us_from_last_sps']=info[-1]
         meta['mp4_video_duration_us']=make_movie(dest/'video.mp4',configs,samples,desc,sync,info,vt)
         if audio:
-            make_movie(dest/'with_audio.mp4',configs,samples,desc,sync,info,vt,pcm,offset)
+            make_movie(dest/'with_audio_pcm.mp4',configs,samples,desc,sync,info,vt,pcm,offset)
             make_movie(dest/'with_audio.mov',configs,samples,desc,sync,info,vt,pcm,offset,quicktime=True)
             meta['audio_pcm_duration_us']=len(pcm)//2*125
+            if os.name=='nt' and not pcm_only:
+                try:
+                    from windows_aac import create_compatible_mp4
+                    meta['aac_playback_copy']=create_compatible_mp4(
+                        dest/'with_audio_pcm.mp4',dest/'audio.wav',dest/'with_audio.mp4',
+                        offset,meta['mp4_video_duration_us'])
+                except (OSError,ValueError,struct.error,ImportError) as exc:
+                    meta['aac_error']=str(exc)
+            else:
+                meta['aac_skipped']='PCM-only requested' if pcm_only else 'Windows native encoder unavailable on this OS'
             meta['audio_last_packet_drift_us']=at[-1]-at[0]-(len(at)-1)*80000
             meta['combined_audio_timing']='Initial counter offset, then contiguous inferred 8000 Hz PCM; raw packet timing retained in CSV.'
     meta['output_sha256']={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(dest.iterdir()) if p.is_file()}
@@ -320,6 +333,7 @@ def main(argv=None):
     p.add_argument('input',type=Path,help='one .media file or directory (nonrecursive)')
     p.add_argument('--output',required=True,type=Path,help='separate output directory; new subfolder per input')
     p.add_argument('--elementary-only',action='store_true',help='raw video/audio plus records; skip movie and WAV assumptions')
+    p.add_argument('--pcm-only',action='store_true',help='skip native Windows AAC encoding; keep lossless PCM outputs')
     args=p.parse_args(argv)
     try:
         src=args.input.resolve(strict=True); root=args.output.resolve()
@@ -334,7 +348,10 @@ def main(argv=None):
     failures=0
     for source in sources:
         try:
-            m=extract(source,root,args.elementary_only)
+            m=extract(source,root,args.elementary_only,args.pcm_only)
+            if m.get("aac_error"):
+                failures+=1; print(f"ERROR {source.name}: AAC playback copy failed; lossless outputs retained: {m['aac_error']}",file=sys.stderr)
+                continue
             print(f"OK {source.name}: {m['video_frames']} video frames, {m['audio_records']} audio records; SHA256 {m['source_sha256']}")
         except (OSError,ValueError,struct.error,OverflowError) as e:
             failures+=1; print(f'ERROR {source.name}: {e}; no existing outputs overwritten. A folder without manifest.json is incomplete.',file=sys.stderr)
